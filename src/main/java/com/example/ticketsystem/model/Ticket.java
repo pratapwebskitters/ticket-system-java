@@ -14,6 +14,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 @Entity
 @Table(name = "tickets")
@@ -82,13 +83,14 @@ public class Ticket {
 
     @PrePersist
     private void setCreationTimestamps() {
-        createdAt = Instant.now();
+        // Match the database precision so create and retrieve return the same timestamps.
+        createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
         updatedAt = createdAt;
     }
 
     @PreUpdate
     private void refreshUpdatedAt() {
-        updatedAt = Instant.now();
+        updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 
     public Long getId() {

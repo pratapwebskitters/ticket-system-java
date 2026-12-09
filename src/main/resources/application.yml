@@ -1,4 +1,8 @@
 spring:
+  jackson:
+    datatype:
+      enum:
+        fail-on-numbers-for-enums: true
   jpa:
     hibernate:
       ddl-auto: validate
