@@ -1,15 +1,19 @@
 package com.example.ticketsystem.service;
 
 import com.example.ticketsystem.dto.CreateTicketRequest;
+import com.example.ticketsystem.dto.PageResponse;
 import com.example.ticketsystem.dto.TicketResponse;
+import com.example.ticketsystem.dto.TicketSearchCriteria;
 import com.example.ticketsystem.exception.TicketNotFoundException;
 import com.example.ticketsystem.model.Ticket;
 import com.example.ticketsystem.model.TicketCategory;
 import com.example.ticketsystem.model.TicketPriority;
 import com.example.ticketsystem.model.TicketStatus;
 import com.example.ticketsystem.repository.TicketRepository;
+import com.example.ticketsystem.repository.TicketSpecifications;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,6 +44,15 @@ public class TicketService {
     public TicketResponse getById(long id) {
         Ticket ticket = repository.findById(id).orElseThrow(() -> new TicketNotFoundException(id));
         return toResponse(ticket);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<TicketResponse> search(TicketSearchCriteria criteria) {
+        Page<TicketResponse> result = repository.findAll(
+                TicketSpecifications.matching(criteria.status(), criteria.priority(), criteria.category(), criteria.q()),
+                criteria.pageable()).map(this::toResponse);
+        return new PageResponse<>(result.getContent(), result.getNumber(), result.getSize(),
+                result.getTotalElements(), result.getTotalPages());
     }
 
     private TicketResponse toResponse(Ticket ticket) {

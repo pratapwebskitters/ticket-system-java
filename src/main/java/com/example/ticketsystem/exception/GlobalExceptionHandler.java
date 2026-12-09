@@ -59,6 +59,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return super.handleTypeMismatch(exception, headers, status, request);
     }
 
+    @ExceptionHandler(InvalidQueryParameterException.class)
+    public ProblemDetail handleInvalidQueryParameter(InvalidQueryParameterException exception) {
+        return fieldProblem(HttpStatus.BAD_REQUEST, "Invalid request parameter",
+                Map.of(exception.getParameter(), exception.getMessage()));
+    }
+
     @ExceptionHandler(TicketNotFoundException.class)
     public ProblemDetail handleNotFound(TicketNotFoundException exception) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, exception.getMessage());

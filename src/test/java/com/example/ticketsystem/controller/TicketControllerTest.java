@@ -1,7 +1,9 @@
 package com.example.ticketsystem.controller;
 
 import com.example.ticketsystem.dto.CreateTicketRequest;
+import com.example.ticketsystem.dto.PageResponse;
 import com.example.ticketsystem.dto.TicketResponse;
+import com.example.ticketsystem.dto.TicketSearchCriteria;
 import com.example.ticketsystem.exception.InvalidTicketOperationException;
 import com.example.ticketsystem.exception.TicketNotFoundException;
 import com.example.ticketsystem.model.TicketCategory;
@@ -11,8 +13,11 @@ import com.example.ticketsystem.service.TicketService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestConstructor;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -22,6 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.Matchers.containsString;
@@ -143,6 +149,7 @@ class TicketControllerTest {
         when(service.create(expected)).thenReturn(TICKET);
         Map<String, Object> body = validBody();
         body.put("status", "CLOSED");
+        body.put("extra", "ignored");
 
         create(body)
                 .andExpect(status().isCreated())
@@ -194,6 +201,103 @@ class TicketControllerTest {
     }
 
     @Test
+    @DisplayName("TC-API-15: List uses default paging and returns the page response shape")
+    void listsWithDefaultPaging() throws Exception {
+        TicketSearchCriteria defaults = defaultCriteria();
+        when(service.search(defaults)).thenReturn(new PageResponse<>(List.of(TICKET), 0, 20, 1, 1));
+
+        mvc.perform(get(TICKETS))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(1))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.pageable").doesNotExist());
+        verify(service).search(defaults);
+    }
+
+    @Test
+    @DisplayName("TC-API-16: List forwards parsed enum filters to the service")
+    void forwardsEnumFilters() throws Exception {
+        TicketSearchCriteria criteria = new TicketSearchCriteria(
+                TicketStatus.OPEN, TicketPriority.HIGH, TicketCategory.ACCOUNT, null, defaultCriteria().pageable());
+        when(service.search(criteria)).thenReturn(new PageResponse<>(List.of(TICKET), 0, 20, 1, 1));
+
+        mvc.perform(get(TICKETS).param("status", "OPEN").param("priority", "HIGH").param("category", "ACCOUNT"))
+                .andExpect(status().isOk());
+        verify(service).search(criteria);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"status,WRONG", "status,open", "priority,WRONG", "category,WRONG"})
+    @DisplayName("TC-API-17: Invalid enum query values return 400 with a field error")
+    void rejectsInvalidEnumFilter(String name, String value) throws Exception {
+        expectBadField(mvc.perform(get(TICKETS).param(name, value)), name);
+    }
+
+    @Test
+    @DisplayName("TC-API-18: Size above 100 returns 400")
+    void rejectsOversizePage() throws Exception {
+        expectBadField(mvc.perform(get(TICKETS).param("size", "101")), "size");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"size,0", "size,-1", "page,-1", "page,abc", "size,abc", "page,2147483647"})
+    @DisplayName("TC-API-19: Invalid page and size values return 400 with a field error")
+    void rejectsInvalidNumericParameters(String name, String value) throws Exception {
+        expectBadField(mvc.perform(get(TICKETS).param(name, value)), name);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"password,asc", "title,sideways", "title,", "title,asc,desc"})
+    @DisplayName("TC-API-20: Unsupported sort fields, directions, and formats return 400")
+    void rejectsInvalidSort(String sort) throws Exception {
+        expectBadField(mvc.perform(get(TICKETS).param("sort", sort)), "sort");
+    }
+
+    @Test
+    @DisplayName("TC-API-33: Blank status and paging parameters are treated as omitted")
+    void omitsBlankStatusAndPaging() throws Exception {
+        TicketSearchCriteria defaults = defaultCriteria();
+        when(service.search(defaults)).thenReturn(new PageResponse<>(List.of(), 0, 20, 0, 0));
+
+        mvc.perform(get(TICKETS).param("status", "").param("page", "").param("size", "").param("sort", ""))
+                .andExpect(status().isOk());
+        verify(service).search(defaults);
+    }
+
+    @Test
+    @DisplayName("TC-API-34: Whitespace-only q is treated as omitted")
+    void omitsBlankSearch() throws Exception {
+        TicketSearchCriteria defaults = defaultCriteria();
+        when(service.search(defaults)).thenReturn(new PageResponse<>(List.of(), 0, 20, 0, 0));
+
+        mvc.perform(get(TICKETS).param("q", "   "))
+                .andExpect(status().isOk());
+        verify(service).search(defaults);
+    }
+
+    @Test
+    @DisplayName("TC-API-35: Missing sort direction defaults to ascending with an ID tie-breaker")
+    void defaultsExplicitSortToAscending() throws Exception {
+        TicketSearchCriteria criteria = new TicketSearchCriteria(
+                null, null, null, "login", PageRequest.of(1, 3, Sort.by(Sort.Direction.ASC, "title", "id")));
+        when(service.search(criteria)).thenReturn(new PageResponse<>(List.of(), 1, 3, 0, 0));
+
+        mvc.perform(get(TICKETS).param("sort", "title").param("page", "1").param("size", "3")
+                        .param("q", "  login  "))
+                .andExpect(status().isOk());
+        verify(service).search(criteria);
+    }
+
+    @Test
+    @DisplayName("TC-API-36: Repeated sort parameters return a field error")
+    void rejectsRepeatedSort() throws Exception {
+        expectBadField(mvc.perform(get(TICKETS).param("sort", "title,asc", "updatedAt,desc")), "sort");
+    }
+
+    @Test
     @DisplayName("TC-API-32: Unexpected errors return a safe 500 ProblemDetail")
     void hidesUnexpectedErrorDetails() throws Exception {
         when(service.getById(1)).thenThrow(new IllegalStateException("SQL: SELECT * FROM tickets"));
@@ -222,6 +326,11 @@ class TicketControllerTest {
                 .andExpect(jsonPath("$.title").value("Conflict"))
                 .andExpect(jsonPath("$.detail").value("Ticket is closed"))
                 .andExpect(jsonPath("$.errors").doesNotExist());
+    }
+
+    private TicketSearchCriteria defaultCriteria() {
+        return new TicketSearchCriteria(null, null, null, null,
+                PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
     }
 
     private Map<String, Object> validBody() {
