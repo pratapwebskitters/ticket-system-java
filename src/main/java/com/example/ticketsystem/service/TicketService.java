@@ -1,9 +1,12 @@
 package com.example.ticketsystem.service;
 
+import com.example.ticketsystem.dto.ChangeTicketStatusRequest;
 import com.example.ticketsystem.dto.CreateTicketRequest;
 import com.example.ticketsystem.dto.PageResponse;
 import com.example.ticketsystem.dto.TicketResponse;
 import com.example.ticketsystem.dto.TicketSearchCriteria;
+import com.example.ticketsystem.dto.UpdateTicketRequest;
+import com.example.ticketsystem.exception.InvalidTicketOperationException;
 import com.example.ticketsystem.exception.TicketNotFoundException;
 import com.example.ticketsystem.model.Ticket;
 import com.example.ticketsystem.model.TicketCategory;
@@ -17,15 +20,19 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+
 @Service
 public class TicketService {
 
     private static final Logger log = LoggerFactory.getLogger(TicketService.class);
 
     private final TicketRepository repository;
+    private final Clock clock;
 
-    public TicketService(TicketRepository repository) {
+    public TicketService(TicketRepository repository, Clock clock) {
         this.repository = repository;
+        this.clock = clock;
     }
 
     @Transactional
@@ -53,6 +60,46 @@ public class TicketService {
                 criteria.pageable()).map(this::toResponse);
         return new PageResponse<>(result.getContent(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
+    }
+
+    @Transactional
+    public TicketResponse update(long id, UpdateTicketRequest request) {
+        Ticket ticket = findForUpdate(id);
+        if (ticket.getStatus() == TicketStatus.CLOSED) {
+            throw new InvalidTicketOperationException("Cannot edit a CLOSED ticket");
+        }
+
+        ticket.updateDetails(request.title().strip(), request.description().strip(), request.priority(),
+                request.category(), request.assignee());
+        ticket.markUpdatedAt(clock.instant());
+        log.info("Updated ticket {}", id);
+        return toResponse(ticket);
+    }
+
+    @Transactional
+    public TicketResponse changeStatus(long id, ChangeTicketStatusRequest request) {
+        Ticket ticket = findForUpdate(id);
+        TicketStatus previous = ticket.getStatus();
+        TicketStatus next = request.status();
+        if (!previous.canTransitionTo(next)) {
+            throw new InvalidTicketOperationException("Cannot change status from " + previous + " to " + next);
+        }
+
+        ticket.changeStatus(next);
+        ticket.markUpdatedAt(clock.instant());
+        log.info("Changed ticket {} status from {} to {}", id, previous, next);
+        return toResponse(ticket);
+    }
+
+    @Transactional
+    public void delete(long id) {
+        findForUpdate(id);
+        repository.deleteById(id);
+        log.info("Deleted ticket {}", id);
+    }
+
+    private Ticket findForUpdate(long id) {
+        return repository.findByIdForUpdate(id).orElseThrow(() -> new TicketNotFoundException(id));
     }
 
     private TicketResponse toResponse(Ticket ticket) {

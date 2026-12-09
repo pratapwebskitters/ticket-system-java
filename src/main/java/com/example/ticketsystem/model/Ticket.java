@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -58,6 +59,9 @@ public class Ticket {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Transient
+    private boolean updatedAtSetExplicitly;
+
     protected Ticket() {
     }
 
@@ -81,6 +85,17 @@ public class Ticket {
         this.assignee = assignee;
     }
 
+    public void changeStatus(TicketStatus status) {
+        this.status = status;
+    }
+
+    public void markUpdatedAt(Instant now) {
+        Instant timestamp = now.truncatedTo(ChronoUnit.MICROS);
+        // A repeated write in the same database clock tick still needs a new timestamp.
+        updatedAt = timestamp.isAfter(updatedAt) ? timestamp : updatedAt.plus(1, ChronoUnit.MICROS);
+        updatedAtSetExplicitly = true;
+    }
+
     @PrePersist
     private void setCreationTimestamps() {
         // Match the database precision so create and retrieve return the same timestamps.
@@ -90,7 +105,10 @@ public class Ticket {
 
     @PreUpdate
     private void refreshUpdatedAt() {
-        updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        if (!updatedAtSetExplicitly) {
+            markUpdatedAt(Instant.now());
+        }
+        updatedAtSetExplicitly = false;
     }
 
     public Long getId() {

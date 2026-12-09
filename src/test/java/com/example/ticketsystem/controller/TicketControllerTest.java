@@ -1,9 +1,11 @@
 package com.example.ticketsystem.controller;
 
+import com.example.ticketsystem.dto.ChangeTicketStatusRequest;
 import com.example.ticketsystem.dto.CreateTicketRequest;
 import com.example.ticketsystem.dto.PageResponse;
 import com.example.ticketsystem.dto.TicketResponse;
 import com.example.ticketsystem.dto.TicketSearchCriteria;
+import com.example.ticketsystem.dto.UpdateTicketRequest;
 import com.example.ticketsystem.exception.InvalidTicketOperationException;
 import com.example.ticketsystem.exception.TicketNotFoundException;
 import com.example.ticketsystem.model.TicketCategory;
@@ -33,11 +35,15 @@ import java.util.Map;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -295,6 +301,163 @@ class TicketControllerTest {
     @DisplayName("TC-API-36: Repeated sort parameters return a field error")
     void rejectsRepeatedSort() throws Exception {
         expectBadField(mvc.perform(get(TICKETS).param("sort", "title,asc", "updatedAt,desc")), "sort");
+    }
+
+    @Test
+    @DisplayName("TC-API-21: PUT replaces editable fields and ignores status and requesterEmail")
+    void updatesTicket() throws Exception {
+        UpdateTicketRequest expected = new UpdateTicketRequest(
+                "Updated title", "Updated description", TicketPriority.URGENT, TicketCategory.BUG, null);
+        when(service.update(1, expected)).thenReturn(new TicketResponse(
+                1L, expected.title(), expected.description(), TicketStatus.OPEN, expected.priority(),
+                expected.category(), "asha@example.com", null, TICKET.createdAt(), TICKET.updatedAt()));
+
+        mvc.perform(put(TICKETS + "/1").contentType(MediaType.APPLICATION_JSON).content("""
+                        {"title":"  Updated title  ","description":"  Updated description  ",
+                         "priority":"URGENT","category":"BUG","status":"CLOSED","requesterEmail":"other@example.com"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Updated title"))
+                .andExpect(jsonPath("$.description").value("Updated description"))
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.priority").value("URGENT"))
+                .andExpect(jsonPath("$.category").value("BUG"))
+                .andExpect(jsonPath("$.requesterEmail").value("asha@example.com"));
+        verify(service).update(1, expected);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"title", "description", "priority", "category"})
+    @DisplayName("TC-API-22: PUT validates required fields before calling the service")
+    void rejectsInvalidUpdateBeforeLookup(String field) throws Exception {
+        Map<String, Object> body = validBody();
+        body.remove(field);
+        expectBadField(mvc.perform(put(TICKETS + "/42").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(body))), field);
+    }
+
+    @Test
+    @DisplayName("TC-API-23: PUT on a CLOSED ticket returns 409")
+    void cannotUpdateClosedTicket() throws Exception {
+        when(service.update(1, validUpdate())).thenThrow(new InvalidTicketOperationException("Cannot edit a CLOSED ticket"));
+
+        mvc.perform(put(TICKETS + "/1").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(validUpdate())))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Cannot edit a CLOSED ticket"));
+    }
+
+    @Test
+    @DisplayName("TC-API-24: PUT on a missing ticket returns 404")
+    void cannotUpdateMissingTicket() throws Exception {
+        when(service.update(42, validUpdate())).thenThrow(new TicketNotFoundException(42));
+
+        mvc.perform(put(TICKETS + "/42").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(validUpdate())))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    @DisplayName("TC-API-25: Valid PATCH returns the new status")
+    void changesTicketStatus() throws Exception {
+        when(service.changeStatus(1, new ChangeTicketStatusRequest(TicketStatus.IN_PROGRESS)))
+                .thenReturn(new TicketResponse(TICKET.id(), TICKET.title(), TICKET.description(),
+                        TicketStatus.IN_PROGRESS, TICKET.priority(), TICKET.category(), TICKET.requesterEmail(),
+                        TICKET.assignee(), TICKET.createdAt(), TICKET.updatedAt()));
+
+        patchStatus("IN_PROGRESS")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+    }
+
+    @Test
+    @DisplayName("TC-API-26: An invalid transition returns 409 and names both statuses")
+    void rejectsInvalidTransition() throws Exception {
+        when(service.changeStatus(1, new ChangeTicketStatusRequest(TicketStatus.RESOLVED)))
+                .thenThrow(new InvalidTicketOperationException("Cannot change status from OPEN to RESOLVED"));
+
+        patchStatus("RESOLVED")
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Cannot change status from OPEN to RESOLVED"));
+    }
+
+    @Test
+    @DisplayName("TC-API-27: PATCH with an unknown status returns errors.status")
+    void rejectsUnknownStatus() throws Exception {
+        expectBadField(patchStatus("DONE"), "status");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"status\":null}"})
+    @DisplayName("TC-API-28: PATCH with a missing or null status returns errors.status")
+    void rejectsMissingStatus(String body) throws Exception {
+        expectBadField(mvc.perform(patch(TICKETS + "/1/status").contentType(MediaType.APPLICATION_JSON).content(body)),
+                "status");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "{"})
+    @DisplayName("TC-API-28: PATCH with a missing body or malformed JSON returns 400")
+    void rejectsUnreadableStatusBody(String body) throws Exception {
+        mvc.perform(patch(TICKETS + "/1/status").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors").doesNotExist());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    @DisplayName("TC-API-29: PATCH on a missing ticket returns 404")
+    void cannotChangeMissingTicketStatus() throws Exception {
+        when(service.changeStatus(1, new ChangeTicketStatusRequest(TicketStatus.IN_PROGRESS)))
+                .thenThrow(new TicketNotFoundException(1));
+
+        patchStatus("IN_PROGRESS")
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    @DisplayName("TC-API-30: DELETE returns 204 with an empty body")
+    void deletesTicket() throws Exception {
+        mvc.perform(delete(TICKETS + "/1"))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+        verify(service).delete(1);
+    }
+
+    @Test
+    @DisplayName("TC-API-31: DELETE on a missing ticket returns 404")
+    void cannotDeleteMissingTicket() throws Exception {
+        doThrow(new TicketNotFoundException(1)).when(service).delete(1);
+
+        mvc.perform(delete(TICKETS + "/1"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    @DisplayName("TC-API-37: PATCH on a CLOSED ticket returns 409 with both statuses")
+    void cannotChangeClosedTicketStatus() throws Exception {
+        when(service.changeStatus(1, new ChangeTicketStatusRequest(TicketStatus.OPEN)))
+                .thenThrow(new InvalidTicketOperationException("Cannot change status from CLOSED to OPEN"));
+
+        patchStatus("OPEN")
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Cannot change status from CLOSED to OPEN"));
+    }
+
+    private ResultActions patchStatus(String status) throws Exception {
+        return mvc.perform(patch(TICKETS + "/1/status").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("status", status))));
+    }
+
+    private UpdateTicketRequest validUpdate() {
+        return new UpdateTicketRequest("Cannot log in", "No reset email", TicketPriority.HIGH, TicketCategory.ACCOUNT, null);
     }
 
     @Test
